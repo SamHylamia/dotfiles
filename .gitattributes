@@ -1,5 +1,6 @@
 .ssh/id_home filter=git-crypt diff=git-crypt
 .ssh/id_mp filter=git-crypt diff=git-crypt
+.ssh/id_ed25519 filter=git-crypt diff=git-crypt
 .ssh/config filter=git-crypt diff=git-crypt
 .gitconfig filter=git-crypt diff=git-crypt
 .config/git/work filter=git-crypt diff=git-crypt
