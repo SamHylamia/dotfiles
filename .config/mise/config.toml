@@ -1,0 +1,9 @@
+# General tools for every machine.
+# The Neovim config pins its own tools in ~/.config/nvim/mise.toml, linked into conf.d/.
+# To update, run `mise upgrade --bump` and commit the new versions.
+[tools]
+neovim = "0.13.0"
+node = "26.15.0"
+uv = "0.13.13"
+fzf = "0.75.0"
+ripgrep = "16.0.0"
