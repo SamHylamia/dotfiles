@@ -73,7 +73,8 @@ setup_github_key() {
     log "Creating an SSH key for GitHub. Choose a passphrase, or press Enter for none."
     ssh-keygen -t ecdsa -b 384 -C "$(id -un)@$(hostname)" -f "$GITHUB_KEY" </dev/tty
   fi
-  log "Add this public key at https://github.com/settings/ssh/new:"
+  log "Add this public key at https://github.com/settings/ssh/new as an Authentication key."
+  log "Add it again as a Signing key, so GitHub verifies your signed commits."
   cat "$GITHUB_KEY.pub"
   read -rp "Press Enter once GitHub has the key. " _ </dev/tty || true
   github_accepts_key || die "GitHub refused the key. Add it, then run the script again."
