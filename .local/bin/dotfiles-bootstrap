@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Set up a Debian or Ubuntu machine from these dotfiles.
+# On a new machine, run:
+#
+#   curl -fsSL https://raw.githubusercontent.com/SamHylamia/dotfiles/main/.local/bin/dotfiles-bootstrap | bash
+#
+# The script asks for the git-crypt key as base64.
+# To print the key on a machine that has the dotfiles unlocked, run:
+#
+#   git --git-dir="$HOME/.dotfiles" crypt export-key /dev/stdout | base64 -w0
+#
+# Afterwards, run dotfiles-bootstrap again whenever you like.
+# It installs only what's missing, at the versions pinned in ~/.config/mise/.
+set -euo pipefail
+
+DOTFILES_DIR="$HOME/.dotfiles"
+# Fetch over HTTPS, which needs no key, and push over SSH.
+DOTFILES_URL=https://github.com/SamHylamia/dotfiles.git
+DOTFILES_PUSH_URL=git@github.com:SamHylamia/dotfiles.git
+NVIM_URL=https://github.com/SamHylamia/nvim-config.git
+NVIM_PUSH_URL=git@github.com:SamHylamia/nvim-config.git
+NVIM_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
+BASHRC_MARKER="# Load the shared shell config that dotfiles tracks."
+
+log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[33mwarning: %s\033[0m\n' "$*" >&2; }
+die() {
+  printf '\033[31merror: %s\033[0m\n' "$*" >&2
+  exit 1
+}
+have() { command -v "$1" >/dev/null 2>&1; }
+dotfiles() { git --git-dir="$DOTFILES_DIR" --work-tree="$HOME" "$@"; }
+
+check_setup() {
+  have apt-get || die "This script supports Debian and Ubuntu only."
+}
+
+# git-crypt decrypts the private keys in this repo.
+install_apt_packages() {
+  local missing=()
+  for pkg in build-essential git git-crypt curl; do
+    dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+  done
+  [ ${#missing[@]} -eq 0 ] && return
+  if ! have sudo; then
+    warn "sudo is missing, so install these apt packages yourself: ${missing[*]}"
+    return
+  fi
+  log "Installing apt packages: ${missing[*]}"
+  sudo apt-get update
+  sudo apt-get install -y "${missing[@]}"
+}
+
+# Checkout refuses to overwrite files, so move any that the repo tracks into a backup folder.
+clone_dotfiles() {
+  [ -d "$DOTFILES_DIR" ] && return
+  log "Cloning the dotfiles into $DOTFILES_DIR"
+  git clone --bare "$DOTFILES_URL" "$DOTFILES_DIR"
+  dotfiles remote set-url --push origin "$DOTFILES_PUSH_URL"
+  dotfiles config status.showUntrackedFiles no
+
+  local backup file
+  backup="$HOME/.dotfiles-backup/$(date +%Y%m%d-%H%M%S)"
+  while IFS= read -r file; do
+    [ -e "$HOME/$file" ] || continue
+    mkdir -p "$(dirname "$backup/$file")"
+    mv "$HOME/$file" "$backup/$file"
+    warn "Moved ~/$file to $backup/"
+  done < <(dotfiles ls-tree -r --name-only HEAD)
+  dotfiles checkout
+}
+
+# Until the unlock, .gitconfig is encrypted and git can't parse it.
+# GIT_CONFIG_GLOBAL=/dev/null makes git skip that file.
+unlock_dotfiles() {
+  [ -f "$DOTFILES_DIR/git-crypt/keys/default" ] && return
+  local key keyfile
+  # With curl | bash, stdin holds this script, so read the key from the terminal.
+  read -rsp "Paste the git-crypt key as base64: " key </dev/tty || true
+  echo
+  [ -n "$key" ] || die "No key given, so the dotfiles stay locked."
+  keyfile=$(mktemp)
+  # shellcheck disable=SC2064 # Expand $keyfile now, while it's set.
+  trap "rm -f '$keyfile'" EXIT
+  base64 -d <<<"$key" >"$keyfile" || die "The key isn't valid base64."
+  log "Unlocking the dotfiles"
+  GIT_CONFIG_GLOBAL=/dev/null dotfiles crypt unlock "$keyfile"
+  rm -f "$keyfile"
+}
+
+# git checks out every file readable by all users, and ssh refuses private keys like that.
+fix_ssh_permissions() {
+  local file
+  chmod 700 "$HOME/.ssh"
+  while IFS= read -r file; do
+    case "$file" in *.pub) continue ;; esac
+    chmod 600 "$HOME/$file"
+  done < <(dotfiles ls-files .ssh)
+}
+
+# The installer checks the download's checksum and puts mise in ~/.local/bin.
+install_mise() {
+  export PATH="$HOME/.local/bin:$PATH"
+  have mise && return
+  log "Installing mise"
+  curl -fsSL https://mise.run | sh
+}
+
+# .bashrc differs between machines, so dotfiles doesn't track it.
+# It loads the tracked files in ~/.bashrc.d/ instead.
+load_bashrc_d() {
+  grep -qxF "$BASHRC_MARKER" "$HOME/.bashrc" 2>/dev/null && return
+  log "Adding ~/.bashrc.d/ to ~/.bashrc"
+  cat >>"$HOME/.bashrc" <<BASHRC
+
+$BASHRC_MARKER
+for f in "\$HOME"/.bashrc.d/*.sh; do
+  [ -r "\$f" ] && . "\$f"
+done
+unset f
+BASHRC
+}
+
+install_tools() {
+  log "Installing the tools pinned in ~/.config/mise/"
+  mise install
+}
+
+install_neovim_config() {
+  if [ ! -d "$NVIM_DIR" ]; then
+    log "Cloning the Neovim config"
+    git clone "$NVIM_URL" "$NVIM_DIR"
+    git -C "$NVIM_DIR" remote set-url --push origin "$NVIM_PUSH_URL"
+  fi
+  "$NVIM_DIR/bootstrap.sh"
+}
+
+# Everything runs from main, so a download cut off halfway runs nothing.
+main() {
+  check_setup
+  cd "$HOME"
+  install_apt_packages
+  clone_dotfiles
+  unlock_dotfiles
+  fix_ssh_permissions
+  install_mise
+  load_bashrc_d
+  install_tools
+  install_neovim_config
+  log "Done. Open a new shell to load the changes."
+}
+
+main "$@"
