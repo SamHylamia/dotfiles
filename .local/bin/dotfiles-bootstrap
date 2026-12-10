@@ -4,7 +4,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/SamHylamia/dotfiles/main/.local/bin/dotfiles-bootstrap | bash
 #
-# The script asks for the git-crypt key as base64.
+# curl fetches only this script.
+# The script sets up an SSH key for GitHub and clones every repo over SSH.
+# It also asks for the git-crypt key as base64.
 # To print the key on a machine that has the dotfiles unlocked, run:
 #
 #   git --git-dir="$HOME/.dotfiles" crypt export-key /dev/stdout | base64 -w0
@@ -13,13 +15,15 @@
 # It installs only what's missing, at the versions pinned in ~/.config/mise/.
 set -euo pipefail
 
+GITHUB_KEY="$HOME/.ssh/id_ecdsa"
+DOTFILES_URL=git@github.com:SamHylamia/dotfiles.git
 DOTFILES_DIR="$HOME/.dotfiles"
-# Fetch over HTTPS, which needs no key, and push over SSH.
-DOTFILES_URL=https://github.com/SamHylamia/dotfiles.git
-DOTFILES_PUSH_URL=git@github.com:SamHylamia/dotfiles.git
-NVIM_URL=https://github.com/SamHylamia/nvim-config.git
-NVIM_PUSH_URL=git@github.com:SamHylamia/nvim-config.git
+NVIM_URL=git@github.com:SamHylamia/nvim-config.git
 NVIM_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
+AGENTS_URL=git@github.com:SamHylamia/agents.git
+AGENTS_DIR="$HOME/.local/share/agents"
+NOTES_URL=git@github.com:SamHylamia/notes.git
+NOTES_DIR="$HOME/notes"
 BASHRC_MARKER="# Load the shared shell config that dotfiles tracks."
 
 log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
@@ -36,9 +40,10 @@ check_setup() {
 }
 
 # git-crypt decrypts the private keys in this repo.
+# openssh-client has ssh and ssh-keygen.
 install_apt_packages() {
   local missing=()
-  for pkg in build-essential git git-crypt curl; do
+  for pkg in build-essential git git-crypt curl openssh-client; do
     dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
   done
   [ ${#missing[@]} -eq 0 ] && return
@@ -51,12 +56,41 @@ install_apt_packages() {
   sudo apt-get install -y "${missing[@]}"
 }
 
+# GitHub answers a working key with "successfully authenticated" and exit code 1.
+github_accepts_key() {
+  local out
+  out=$(ssh -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 </dev/null || true)
+  [[ $out == *"successfully authenticated"* ]]
+}
+
+# Each machine gets its own key, so one machine's key can be revoked alone.
+# dotfiles doesn't track it.
+setup_github_key() {
+  github_accepts_key && return
+  if [ ! -f "$GITHUB_KEY" ]; then
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh"
+    log "Creating an SSH key for GitHub. Choose a passphrase, or press Enter for none."
+    ssh-keygen -t ecdsa -b 384 -C "$(id -un)@$(hostname)" -f "$GITHUB_KEY" </dev/tty
+  fi
+  log "Add this public key at https://github.com/settings/ssh/new:"
+  cat "$GITHUB_KEY.pub"
+  read -rp "Press Enter once GitHub has the key. " _ </dev/tty || true
+  github_accepts_key || die "GitHub refused the key. Add it, then run the script again."
+}
+
+# Usage: clone_repo NAME URL DIR
+clone_repo() {
+  [ -d "$3" ] && return
+  log "Cloning $1"
+  git clone "$2" "$3"
+}
+
 # Checkout refuses to overwrite files, so move any that the repo tracks into a backup folder.
 clone_dotfiles() {
   [ -d "$DOTFILES_DIR" ] && return
   log "Cloning the dotfiles into $DOTFILES_DIR"
   git clone --bare "$DOTFILES_URL" "$DOTFILES_DIR"
-  dotfiles remote set-url --push origin "$DOTFILES_PUSH_URL"
   dotfiles config status.showUntrackedFiles no
 
   local backup file
@@ -127,12 +161,18 @@ install_tools() {
 }
 
 install_neovim_config() {
-  if [ ! -d "$NVIM_DIR" ]; then
-    log "Cloning the Neovim config"
-    git clone "$NVIM_URL" "$NVIM_DIR"
-    git -C "$NVIM_DIR" remote set-url --push origin "$NVIM_PUSH_URL"
-  fi
+  clone_repo "the Neovim config" "$NVIM_URL" "$NVIM_DIR"
   "$NVIM_DIR/bootstrap.sh"
+}
+
+# The installer links the agent instructions and skills into ~/.claude and ~/.copilot.
+install_agents() {
+  clone_repo "the agent instructions" "$AGENTS_URL" "$AGENTS_DIR"
+  "$AGENTS_DIR/install.sh"
+}
+
+install_notes() {
+  clone_repo "the notes" "$NOTES_URL" "$NOTES_DIR"
 }
 
 # Everything runs from main, so a download cut off halfway runs nothing.
@@ -140,6 +180,7 @@ main() {
   check_setup
   cd "$HOME"
   install_apt_packages
+  setup_github_key
   clone_dotfiles
   unlock_dotfiles
   fix_ssh_permissions
@@ -147,6 +188,8 @@ main() {
   load_bashrc_d
   install_tools
   install_neovim_config
+  install_agents
+  install_notes
   log "Done. Open a new shell to load the changes."
 }
 
